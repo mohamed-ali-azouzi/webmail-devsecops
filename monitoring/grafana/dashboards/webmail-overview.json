@@ -481,7 +481,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{container=\"webmail\"} | json | level != \"INFO\"",
+          "expr": "{container=\"webmail\"} | json | __error__=\"\" | level != \"INFO\"",
           "legendFormat": "",
           "datasource": {
             "type": "loki",
