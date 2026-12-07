@@ -1,0 +1,151 @@
+name: DevSecOps pipeline
+
+on:
+  push:                     # every commit, on every branch
+    branches: ["**"]
+  pull_request:             # every PR targeting main
+    branches: [main]
+  workflow_dispatch:        # manual run
+
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: webmail:${{ github.sha }}
+
+jobs:
+  # ---------------- Block 1: code-level checks (run in parallel) ----------------
+  secrets:
+    name: Secret scanning (Gitleaks)
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }          # full history: leaked secrets stay in old commits
+      - run: |
+          mkdir -p reports
+          gitleaks git . --redact --report-format json --report-path reports/gitleaks.json --exit-code 0
+          bash security/gate.sh gitleaks "$(jq length reports/gitleaks.json)" 0 0 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-gitleaks, path: reports/ }
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p reports
+          semgrep scan --config p/python --config p/flask --config .semgrep/ \
+            --json --output reports/semgrep.json app/
+          sev() { jq "[.results[] | select(.extra.severity==\"$1\")] | length" reports/semgrep.json; }
+          jq -r '.results[] | "\(.extra.severity)\t\(.check_id)\t\(.path):\(.start.line)"' reports/semgrep.json
+          bash security/gate.sh semgrep 0 "$(sev ERROR)" "$(sev WARNING)" "$(sev INFO)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-semgrep, path: reports/ }
+
+  sca:
+    name: SCA (Trivy dependencies)
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p reports
+          trivy fs --scanners vuln --format json --output reports/trivy-fs.json app/
+          trivy convert --format table --output reports/trivy-fs.txt reports/trivy-fs.json
+          cat reports/trivy-fs.txt
+          t() { jq "[.Results[]?.Vulnerabilities[]? | select(.Severity==\"$1\")] | length" reports/trivy-fs.json; }
+          bash security/gate.sh trivy-fs "$(t CRITICAL)" "$(t HIGH)" "$(t MEDIUM)" "$(t LOW)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-trivy-fs, path: reports/ }
+
+  tests:
+    name: Unit + security tests (pytest)
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm -v "$PWD/app:/app" -w /app -e PYTHONDONTWRITEBYTECODE=1 python:3.12-slim \
+            sh -c "pip install -q -r requirements.txt pytest && pytest -q -p no:cacheprovider"
+
+  # ---------------- Build + container scan ----------------
+  image:
+    name: Build image + scan (Trivy image)
+    needs: [secrets, sast, sca, tests]   # policy gate: nothing is built if a check blocked
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t "$IMAGE" app/
+      - run: |
+          mkdir -p reports
+          trivy image --scanners vuln --ignore-unfixed --format json --output reports/trivy-image.json "$IMAGE"
+          trivy convert --format table --output reports/trivy-image.txt reports/trivy-image.json
+          t() { jq "[.Results[]?.Vulnerabilities[]? | select(.Severity==\"$1\")] | length" reports/trivy-image.json; }
+          bash security/gate.sh trivy-image "$(t CRITICAL)" "$(t HIGH)" "$(t MEDIUM)" "$(t LOW)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-trivy-image, path: reports/ }
+
+  # ---------------- Block 2: deploy to the test environment ----------------
+  deploy-test:
+    name: Deploy to test environment
+    needs: image
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: self-hosted
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+      SECRET_KEY: ${{ secrets.SECRET_KEY }}
+      SEED_PASSWORD: ${{ secrets.SEED_PASSWORD }}
+      GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker compose up -d --remove-orphans
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/health && exit 0; sleep 2; done
+          docker compose logs webmail; exit 1
+
+  # ---------------- DAST against the deployed app ----------------
+  dast:
+    name: DAST (OWASP ZAP, authenticated)
+    needs: deploy-test
+    runs-on: self-hosted
+    env:
+      SEED_PASSWORD: ${{ secrets.SEED_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p reports && chmod 777 reports
+          # log in once and hand the session cookie to ZAP so it can scan pages behind the login
+          curl -s -c cookies.txt -o /dev/null -d "email=alice@lab.local" \
+            --data-urlencode "password=$SEED_PASSWORD" http://127.0.0.1:8080/login
+          COOKIE=$(awk '$6=="session"{print $7}' cookies.txt)
+          docker run --rm --network devsecops_net -v "$PWD/reports:/zap/wrk:rw" zaproxy/zap-stable \
+            zap-full-scan.py -t "http://webmail:5000/inbox?q=test" -m 3 -I -J zap.json -r zap.html \
+            -z "-config replacer.full_list(0).description=auth -config replacer.full_list(0).enabled=true \
+                -config replacer.full_list(0).matchtype=REQ_HEADER -config replacer.full_list(0).matchstr=Cookie \
+                -config replacer.full_list(0).regex=false -config replacer.full_list(0).replacement=session=$COOKIE"
+          z() { jq "[.site[]?.alerts[]? | select(.riskcode==\"$1\")] | length" reports/zap.json; }
+          jq -r '.site[]?.alerts[]? | "\(.riskdesc)\t\(.alert)"' reports/zap.json
+          bash security/gate.sh zap 0 "$(z 3)" "$(z 2)" "$(z 1)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: report-zap, path: reports/ }
+
+  # ---------------- Performance test (performance gate) ----------------
+  load-test:
+    name: Load test (k6)
+    needs: dast
+    if: github.ref == 'refs/heads/main'
+    runs-on: self-hosted
+    env:
+      SEED_PASSWORD: ${{ secrets.SEED_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm -i --network devsecops_net -e SEED_PASSWORD \
+            -e K6_PROMETHEUS_RW_SERVER_URL=http://prometheus:9090/api/v1/write \
+            -e K6_PROMETHEUS_RW_TREND_STATS="p(95),avg,max" \
+            grafana/k6 run -o experimental-prometheus-rw - < load/k6-webmail.js

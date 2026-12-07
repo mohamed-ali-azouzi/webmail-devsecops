@@ -1,0 +1,24 @@
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: alertmanager@lab.local
+  smtp_require_tls: false
+
+route:
+  receiver: ops-team
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+  routes:
+    - matchers: [severity=~"critical|high"]
+      receiver: security-oncall
+
+receivers:
+  - name: ops-team
+    email_configs:
+      - to: ops@lab.local
+        send_resolved: true
+  - name: security-oncall
+    email_configs:
+      - to: soc@lab.local
+        send_resolved: true

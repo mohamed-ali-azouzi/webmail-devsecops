@@ -1,0 +1,132 @@
+name: devsecops
+
+networks:
+  default:
+    name: devsecops_net   # fixed name so ZAP and k6 containers can join it
+
+volumes:
+  webmail-data:
+  prometheus-data:
+  grafana-data:
+  loki-data:
+  tempo-data:
+  alloy-data:
+
+services:
+  # ---------- Block 2: application under test ----------
+  webmail:
+    build: ./app
+    image: webmail:${IMAGE_TAG:-dev}
+    container_name: webmail
+    restart: unless-stopped
+    ports: ["8080:5000"]
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
+      SEED_PASSWORD: ${SEED_PASSWORD:?set SEED_PASSWORD}
+      SMTP_HOST: mailpit
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+    volumes: [webmail-data:/data]
+    depends_on: [mailpit, tempo]
+
+  mailpit:   # SMTP sink + web UI: receives Webmail messages AND alert e-mails
+    image: axllent/mailpit:v1.21
+    container_name: mailpit
+    restart: unless-stopped
+    ports: ["8025:8025"]
+
+  # ---------- Block 3: metrics ----------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-remote-write-receiver   # lets k6 push load-test results
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+
+  pushgateway:   # receives security-scan results from the pipeline
+    image: prom/pushgateway:v1.10.0
+    container_name: pushgateway
+    restart: unless-stopped
+    ports: ["127.0.0.1:9091:9091"]
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: alertmanager
+    restart: unless-stopped
+    command: [--config.file=/etc/alertmanager/alertmanager.yml]
+    ports: ["9093:9093"]
+    volumes: [./monitoring/alertmanager:/etc/alertmanager:ro]
+
+  blackbox:   # synthetic user: probes availability and response time from outside the app
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: blackbox
+    restart: unless-stopped
+
+  node-exporter:   # host CPU / RAM / disk / network
+    image: prom/node-exporter:v1.8.2
+    container_name: node-exporter
+    restart: unless-stopped
+    pid: host
+    command: [--path.rootfs=/host]
+    volumes: ["/:/host:ro"]   # add ",rslave" on a real Linux host for live mount updates
+
+  cadvisor:   # cgroup CPU / RAM (per-container names need the classic Docker image store, see Troubleshooting)
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    container_name: cadvisor
+    restart: unless-stopped
+    privileged: true
+    devices: [/dev/kmsg]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+
+  # ---------- Block 3: logs ----------
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: loki
+    restart: unless-stopped
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes: [loki-data:/loki]
+
+  alloy:   # collects stdout of every container and ships it to Loki
+    image: grafana/alloy:v1.5.1
+    container_name: alloy
+    restart: unless-stopped
+    command: run --server.http.listen-addr=0.0.0.0:12345 --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy:/etc/alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+
+  # ---------- Block 3: traces ----------
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: tempo
+    restart: unless-stopped
+    user: root   # shortcut: avoids volume permission errors; use an init chown in production
+    command: -config.file=/etc/tempo/tempo.yml
+    volumes:
+      - ./monitoring/tempo:/etc/tempo:ro
+      - tempo-data:/var/tempo
+
+  # ---------- Block 3: visualization ----------
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: grafana
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro

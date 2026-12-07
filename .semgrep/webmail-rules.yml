@@ -1,0 +1,32 @@
+rules:
+  - id: webmail-sql-injection-string-built-query
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL query built with string formatting/concatenation: SQL injection (CWE-89).
+      Pass user input as parameters: execute("... WHERE x = ?", (value,)).
+    metadata:
+      cwe: "CWE-89: SQL Injection"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+    # House rule: the query must be a plain string literal. f-strings, +, %, .format()
+    # and variables holding a built query are all flagged.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.execute($QUERY, ...)
+          - pattern: $DB.executescript($QUERY)
+      - metavariable-pattern:
+          metavariable: $QUERY
+          patterns:
+            - pattern-not: '"..."'
+
+  - id: webmail-render-unescaped
+    languages: [python]
+    severity: ERROR
+    message: Markup()/|safe disables Jinja autoescaping on user data (XSS, CWE-79).
+    metadata:
+      cwe: "CWE-79: Cross-site Scripting"
+      owasp: "A03:2021 - Injection"
+    pattern-either:
+      - pattern: flask.Markup(...)
+      - pattern: markupsafe.Markup(...)

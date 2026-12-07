@@ -1,0 +1,70 @@
+groups:
+  - name: recording
+    rules:
+      - record: job:http_requests:rate5m
+        expr: sum by (job) (rate(http_requests_total[5m]))
+
+  - name: availability-performance
+    rules:
+      - alert: WebmailDown
+        expr: probe_success{job="blackbox"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Webmail unreachable ({{ $labels.instance }})"
+
+      - alert: HighLatencyP95
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="webmail"}[5m]))) > 0.5
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 latency is {{ $value | humanizeDuration }} (> 500 ms)"
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="webmail",status=~"5.."}[5m]))
+            / sum(rate(http_requests_total{job="webmail"}[5m])) > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 5% of requests fail with 5xx"
+
+      - alert: WebmailHighCPU
+        expr: rate(process_cpu_seconds_total{job="webmail"}[1m]) > 0.8
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Webmail process uses {{ $value | humanizePercentage }} of a CPU core"
+
+      - alert: WebmailHighMemory
+        expr: process_resident_memory_bytes{job="webmail"} > 400 * 1024 * 1024
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Webmail process memory is {{ $value | humanize1024 }}B"
+
+  - name: anomaly-detection
+    rules:
+      # z-score: current traffic vs. the last hour; fires on unusual spikes or drops
+      - alert: TrafficAnomaly
+        expr: |
+          abs(job:http_requests:rate5m{job="webmail"} - avg_over_time(job:http_requests:rate5m{job="webmail"}[1h]))
+            / clamp_min(stddev_over_time(job:http_requests:rate5m{job="webmail"}[1h]), 0.5) > 3
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Webmail traffic deviates more than 3 standard deviations from the last hour"
+
+  - name: security
+    rules:
+      - alert: BruteForceSuspected
+        expr: sum(increase(webmail_login_failures_total[5m])) > 20
+        labels: {severity: high}
+        annotations:
+          summary: "{{ $value }} failed logins in 5 minutes"
+
+      - alert: SecurityGateBlocked
+        expr: max by (scanner) (security_gate_blocked) == 1
+        labels: {severity: high}
+        annotations:
+          summary: "Pipeline blocked by {{ $labels.scanner }} (Critical/High findings)"
