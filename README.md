@@ -1,6 +1,6 @@
 # webmail-devsecops
 
-A small Flask webmail with a DevSecOps pipeline (Gitleaks, Semgrep, Trivy, pytest, OWASP ZAP, k6) and an observability stack (Prometheus, Alertmanager, Loki, Tempo, Grafana). Full guide: `../WALKTHROUGH.md`.
+A small Flask webmail with a DevSecOps pipeline (Gitleaks, Semgrep, Trivy, pytest, OWASP ZAP, k6) and an observability stack (Prometheus, Alertmanager, Loki, Tempo, Grafana).
 
 ## Run it (Windows, Docker Desktop)
 
