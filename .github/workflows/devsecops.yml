@@ -78,7 +78,8 @@ jobs:
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t "$IMAGE" app/
+      # --pull + --no-cache: always rebuild from the latest base image, so the apt upgrade layer gets today's security fixes
+      - run: docker build --pull --no-cache -t "$IMAGE" app/
       - run: |
           mkdir -p reports
           trivy image --scanners vuln --ignore-unfixed --format json --output reports/trivy-image.json "$IMAGE"
