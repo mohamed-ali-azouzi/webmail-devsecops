@@ -1,5 +1,7 @@
 # Start the whole lab on Windows (Docker Desktop) and print where to log in.
 # Usage, from this folder:  powershell -ExecutionPolicy Bypass -File .\start.ps1
+# Add -HidePasswords when presenting or recording the screen.
+param([switch]$HidePasswords)
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -32,6 +34,7 @@ for ($i = 0; $i -lt 40; $i++) {
 }
 
 $envs = @{}; Get-Content .env | Where-Object { $_ -match '^\w+=' } | ForEach-Object { $k, $v = $_ -split '=', 2; $envs[$k] = $v }
+if ($HidePasswords) { $envs.SEED_PASSWORD = '(SEED_PASSWORD in .env)'; $envs.GRAFANA_ADMIN_PASSWORD = '(GRAFANA_ADMIN_PASSWORD in .env)' }
 Write-Host ""
 Write-Host "Webmail      http://localhost:8080   login alice@lab.local (or bob@lab.local)  password $($envs.SEED_PASSWORD)"
 Write-Host "Grafana      http://localhost:3000   login admin  password $($envs.GRAFANA_ADMIN_PASSWORD)"
