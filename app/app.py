@@ -119,27 +119,48 @@ def record(resp):
 
 
 # ---- Templates (render_template_string autoescapes all variables) ----
-LAYOUT = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Webmail</title></head><body>
-{% if session.user %}<nav>{{ session.user }} | <a href="{{ url_for('inbox') }}">Inbox</a> |
-<a href="{{ url_for('compose') }}">Compose</a> | <a href="{{ url_for('logout') }}">Logout</a></nav>{% endif %}
-{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/>'
+        '<path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>')
+HEAD = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Webmail</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}"></head><body>
 """
-LOGIN = LAYOUT + """<h1>Sign in</h1><form method="post">
+LAYOUT = HEAD + """<header class="topbar"><a class="brand" href="{{ url_for('inbox') }}">""" + ICON + """Webmail</a>
+<nav class="nav" aria-label="Main">
+<a href="{{ url_for('inbox') }}" {% if request.endpoint == 'inbox' %}aria-current="page"{% endif %}>Inbox</a>
+<a href="{{ url_for('compose') }}" {% if request.endpoint == 'compose' %}aria-current="page"{% endif %}>Compose</a></nav>
+<div class="user"><span>{{ session.user }}</span><a class="btn btn-ghost" href="{{ url_for('logout') }}">Logout</a></div>
+</header><main>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+"""
+LOGIN = HEAD + """<main class="auth"><div class="brand">""" + ICON + """Webmail</div><div class="card">
+<h1>Sign in</h1>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<form method="post">
 <label>Email <input name="email" type="email" required autocomplete="username"></label>
 <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
-<button>Sign in</button></form></body></html>"""
-INBOX = LAYOUT + """<h1>Inbox</h1>
-<form><label>Search subject <input name="q" value="{{ q }}"></label> <button>Search</button></form>
-<table><tr><th>From</th><th>Subject</th></tr>
-{% for m in messages %}<tr><td>{{ m.sender }}</td>
-<td><a href="{{ url_for('read', msg_id=m.id) }}">{{ m.subject }}</a></td></tr>
-{% else %}<tr><td colspan="2">No messages</td></tr>{% endfor %}</table></body></html>"""
-READ = LAYOUT + """<h1>{{ m.subject }}</h1><p>From: {{ m.sender }}</p><pre>{{ m.body }}</pre></body></html>"""
-COMPOSE = LAYOUT + """<h1>Compose</h1><form method="post">
-<label>To <input name="to" type="email" required></label><br>
-<label>Subject <input name="subject" maxlength="200" required></label><br>
-<label>Body <textarea name="body" rows="8" cols="60"></textarea></label><br>
-<button>Send</button></form></body></html>"""
+<button class="btn">Sign in</button></form></div></main></body></html>"""
+INBOX = LAYOUT + """<div class="card"><div class="toolbar">
+<form role="search"><label>Search subject <input name="q" value="{{ q }}" type="search"></label>
+<button class="btn btn-ghost">Search</button></form>
+<a class="btn" href="{{ url_for('compose') }}">Compose</a></div>
+<h1>Inbox</h1>
+<ul class="messages">
+{% for m in messages %}<li><a href="{{ url_for('read', msg_id=m.id) }}">
+<span class="avatar" aria-hidden="true">{{ m.sender[0] }}</span>
+<span><span class="sender">{{ m.sender }}</span><span class="subject">{{ m.subject }}</span></span></a></li>
+{% else %}<li class="empty muted">No messages</li>{% endfor %}</ul></div></main></body></html>"""
+READ = LAYOUT + """<article class="card"><h1>{{ m.subject }}</h1>
+<div class="meta"><span class="avatar" aria-hidden="true">{{ m.sender[0] }}</span>
+<span><span class="muted">From</span> <strong>{{ m.sender }}</strong></span></div>
+<pre class="body">{{ m.body }}</pre></article>
+<div class="actions"><a class="btn btn-ghost" href="{{ url_for('inbox') }}">Back to inbox</a></div></main></body></html>"""
+COMPOSE = LAYOUT + """<div class="card"><h1>Compose</h1><form method="post">
+<label>To <input name="to" type="email" required autocomplete="email"></label>
+<label>Subject <input name="subject" maxlength="200" required></label>
+<label>Body <textarea name="body" rows="8"></textarea></label>
+<button class="btn">Send</button></form></div></main></body></html>"""
 
 
 def login_required(view):
