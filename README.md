@@ -155,6 +155,23 @@ The gate also pushes `security_findings`, `security_gate_blocked` and `security_
 
 **The image is built with `--pull --no-cache`,** so each build gets the latest OS security fixes instead of reusing an old cached layer.
 
+### The self-hosted runner
+The jobs run on the lab machine, so they can deploy the stack and reach it on `127.0.0.1`. The runner is a Docker container built from [`runner/Dockerfile`](runner/Dockerfile): the official runner image plus Gitleaks, Semgrep, Trivy and jq.
+
+```powershell
+gh auth login                                                            # once
+powershell -ExecutionPolicy Bypass -File .\runner\start-runner.ps1       # build, register and start the runner "lab-pc"
+docker logs -f gh-runner                                                 # "Listening for Jobs" = ready
+```
+
+- It uses `--network host` (so `127.0.0.1:8080` and `:9091` work as on the machine).
+- `/tmp/runner` is mounted at the same path, so the jobs' `docker run -v $PWD/...` see the checkout.
+- It runs as root (it drives Docker) and restarts with Docker Desktop.
+- Each run on `main` redeploys the local lab (the test environment).
+- Jobs wait in the queue while the PC or Docker Desktop is off.
+- Re-run a pipeline: `gh run rerun <run-id>`, or Actions → DevSecOps pipeline → Run workflow.
+- Remove it: `docker rm -f gh-runner; docker volume rm gh-runner-data`, then delete the runner in Settings → Actions → Runners.
+
 ---
 
 ## 5. Security tools configuration
@@ -266,7 +283,7 @@ Follow one request end to end: Grafana → Explore → Loki → `{container="web
 
 ## 10. Results
 
-Local run of every pipeline step on 10 Dec 2026:
+First full GitHub Actions run on the self-hosted runner (11 Dec 2026): **all 8 jobs green** in about 12 min.
 
 | Check | Result | Gate |
 |---|---|---|
@@ -276,7 +293,7 @@ Local run of every pipeline step on 10 Dec 2026:
 | Trivy fs | 0 Critical/High, 2 Low | PASS |
 | Trivy image | 0 Critical/High, 7 Medium, 3 Low | WARN |
 | OWASP ZAP (logged in) | 0 High, 4 Medium, 5 Low | WARN |
-| k6 (30 users, 3 min) | 12,228 requests, 0% errors, p95 160 ms | PASS |
+| k6 (30 users, 3 min) | 13,560 requests, 0% errors, p95 43 ms | PASS |
 | Prometheus targets | 7/7 UP | OK |
 
 Every control was also proven with a planted problem: scenarios A, B, C, F and G above all blocked or alerted as expected.
@@ -298,6 +315,7 @@ monitoring/tempo/                 trace storage
 monitoring/grafana/               data sources + dashboards (provisioned)
 docker-compose.yml                the 12-container lab
 start.ps1                         one-command start on Windows
+runner/                           self-hosted GitHub Actions runner (Dockerfile + start-runner.ps1)
 .env.example                      template for the secrets (.env is never committed)
 ```
 
@@ -308,7 +326,7 @@ start.ps1                         one-command start on Windows
 - **No CSRF tokens:** ZAP reports it (Medium). Fix: Flask-WTF.
 - **HTTP only, no TLS:** fine for a local lab. Fix: a reverse proxy with TLS.
 - **No rate limiting on login:** brute force is detected and alerted on, but not slowed down.
-- **The pipeline needs a self-hosted runner.** Until one is registered, the GitHub checks stay pending. Every step was run locally instead (section 10).
+- **The runner lives on the lab PC.** When the PC or Docker Desktop is off, pipeline jobs wait in the queue.
 - **CSP has no fallback for `form-action`/`frame-ancestors`** (ZAP, Medium).
 
 ---
@@ -323,3 +341,5 @@ start.ps1                         one-command start on Windows
 | A Grafana panel says "No data" | Wait 1–2 min after start, or generate traffic (log in, send a mail) |
 | SecurityGateBlocked keeps firing | Push a clean result: `bash security/gate.sh <scanner> 0 0 0 0` |
 | Trivy image blocks on an OS package | Rebuild without cache: `docker build --pull --no-cache -t webmail:dev app/` |
+| Pipeline jobs stay "queued" | The runner is offline: start Docker Desktop, then `docker start gh-runner` (or rerun `runner\start-runner.ps1`) |
+| Docker hangs (pages time out, `docker ps` stuck) | Quit Docker Desktop, run `wsl --shutdown`, start Docker Desktop, then `docker compose up -d` |
